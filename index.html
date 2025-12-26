@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Touch Tralalero tralala</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', Courier, monospace; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        
+        /* Tactical Webcam HUD */
+        #video { 
+            position: absolute; bottom: 20px; left: 20px; width: 200px; 
+            border: 2px solid #00ffcc; border-radius: 4px; 
+            transform: scaleX(-1); opacity: 0.8; z-index: 10;
+        }
+
+        #ui-overlay { 
+            position: absolute; top: 30px; left: 30px; color: #00ffcc; 
+            pointer-events: none; z-index: 5;
+        }
+
+        .hud-line { background: rgba(0, 255, 204, 0.1); padding: 10px; border-left: 5px solid #00ffcc; margin-bottom: 5px; width: 300px; }
+        .active-gesture { background: rgba(0, 255, 204, 0.4); color: white; border-left: 5px solid #fff; }
+
+        #crosshair {
+            position: fixed; top: 50%; left: 50%; width: 40px; height: 40px;
+            border: 1px solid rgba(0, 255, 204, 0.3); transform: translate(-50%, -50%);
+            border-radius: 50%; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="crosshair"></div>
+    <div id="ui-overlay">
+        <h2 style="letter-spacing: 5px;">SYSTEM.CORE.v2</h2>
+        <div id="hud-rotate" class="hud-line">PALM: ROTATE / INSPECT</div>
+        <div id="hud-grab" class="hud-line">FIST: GRAB & TRANSLATE</div>
+        <div id="hud-zoom" class="hud-line">PINCH: SCALE ENGINE</div>
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    <div id="canvas-container"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+        let scene, camera, renderer, model, handLandmarker;
+        let lastVideoTime = -1;
+        
+        // Advanced State Tracking
+        const transform = {
+            pos: new THREE.Vector3(0, 0, 0),
+            rot: new THREE.Euler(0, 0, 0),
+            scale: 1,
+            targetPos: new THREE.Vector3(0, 0, 0),
+            targetRot: new THREE.Euler(0, 0, 0),
+            targetScale: 1
+        };
+
+        let lastHandCoords = null;
+        let isFirstFrameOfGesture = true;
+
+        async function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 8;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Studio Lighting
+            scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+            const light = new THREE.DirectionalLight(0x00ffcc, 2);
+            light.position.set(2, 5, 5);
+            scene.add(light);
+
+            new GLTFLoader().load('./my_model.glb', (gltf) => {
+                model = gltf.scene;
+                scene.add(model);
+                setupAI();
+            });
+        }
+
+        async function setupAI() {
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+            video.srcObject = stream;
+            video.onloadeddata = predict;
+        }
+
+        function predict() {
+            if (lastVideoTime !== video.currentTime) {
+                lastVideoTime = video.currentTime;
+                const results = handLandmarker.detectForVideo(video, performance.now());
+                if (results.landmarks?.length > 0) {
+                    processAdvancedGestures(results.landmarks[0]);
+                } else {
+                    isFirstFrameOfGesture = true;
+                    updateHUD(null);
+                }
+            }
+            
+            // Smooth "Lerp" Animation Loop
+            if (model) {
+                model.position.lerp(transform.targetPos, 0.15);
+                model.rotation.x = THREE.MathUtils.lerp(model.rotation.x, transform.targetRot.x, 0.1);
+                model.rotation.y = THREE.MathUtils.lerp(model.rotation.y, transform.targetRot.y, 0.1);
+                const s = THREE.MathUtils.lerp(model.scale.x, transform.targetScale, 0.1);
+                model.scale.set(s, s, s);
+            }
+
+            renderer.render(scene, camera);
+            requestAnimationFrame(predict);
+        }
+
+        function processAdvancedGestures(points) {
+            const thumb = points[4], index = points[8], middle = points[12], wrist = points[0];
+            
+            // Gesture Math
+            const pinchDist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+            const fingerExtension = Math.hypot(index.x - wrist.x, index.y - wrist.y);
+            
+            // 1. GRAB (Fist) - Detection: Index tip is very close to the wrist
+            const isFist = fingerExtension < 0.22;
+            
+            // 2. PINCH (Zoom) - Detection: Thumb and Index tips touching
+            const isPinch = pinchDist < 0.045;
+
+            if (isPinch) {
+                updateHUD('hud-zoom');
+                // Use the vertical movement of the pinch to scale
+                if (!isFirstFrameOfGesture && lastHandCoords) {
+                    const zoomDelta = (lastHandCoords.y - index.y) * 5;
+                    transform.targetScale = Math.max(0.1, Math.min(5, transform.targetScale + zoomDelta));
+                }
+            } 
+            else if (isFist) {
+                updateHUD('hud-grab');
+                // Absolute translation: Move the model where your hand moves
+                if (!isFirstFrameOfGesture && lastHandCoords) {
+                    const moveX = (index.x - lastHandCoords.x) * 12;
+                    const moveY = (index.y - lastHandCoords.y) * 12;
+                    transform.targetPos.x += moveX;
+                    transform.targetPos.y -= moveY;
+                }
+            } 
+            else {
+                updateHUD('hud-rotate');
+                // Open Palm: Rotate/Inspect
+                if (!isFirstFrameOfGesture && lastHandCoords) {
+                    transform.targetRot.y += (index.x - lastHandCoords.x) * 6;
+                    transform.targetRot.x += (index.y - lastHandCoords.y) * 6;
+                }
+            }
+
+            lastHandCoords = { x: index.x, y: index.y };
+            isFirstFrameOfGesture = false;
+        }
+
+        function updateHUD(id) {
+            document.querySelectorAll('.hud-line').forEach(el => el.classList.remove('active-gesture'));
+            if (id) document.getElementById(id).classList.add('active-gesture');
+        }
+
+        init();
+        window.onresize = () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        };
+    </script>
+</body>
+</html>
